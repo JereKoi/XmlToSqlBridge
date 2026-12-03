@@ -588,4 +588,16 @@ Why do we need to write them into code, did we not need to do typing to appsetti
 	  method returned two products or it threw exception for missing price.
 
 	- Why code need often to break into pieces for testing? (refactoring)
-	  
+	  If all code is on one giant RunAsync()-method, which not only reads XML-file from the
+	  hard disk, but also parses it and opens straight away new SqlConnection(...)-connection,
+	  it is hard to unit test. Solution for this is to seperate clean business logic (XML
+	  transforming and validation into Product-object) into it's own clear method or class for
+	  example XmlProductParser. This way we can enter it during test straight XML-string and
+	  ensure that all validation rules are working 100%.
+
+	- Two important xUnit attributes
+	  [Fact] - Singular test with one specific feed. For example when XML is valid, return
+	  correct products.
+	  [Theory] + [InlineData(...)] - Same test is perfromed many different ways using 
+	  error inserts to check for example if empty name gives error, missing price or faulty ID.
+
