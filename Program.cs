@@ -4,9 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using System.Xml.Linq;
-using Serilog;
 using Polly;
+using Serilog;
+using System.Xml.Linq;
 
 class Program
 {
@@ -41,7 +41,9 @@ class Program
 
         // Registering own ingration service to DI-container (Transient = creating whenever needed)
         // builder.Services.AddTransient<SoapIntegrationService>();
+        builder.Services.Configure<IntegrationSettings>(builder.Configuration.GetSection(IntegrationSettings.SectionName));
         builder.Services.AddTransient<ISoapIntegrationService, SoapIntegrationService>();
+        builder.Services.AddTransient<IXmlProductParser, XmlProductParser>();
 
         var host = builder.Build();
 
@@ -73,47 +75,53 @@ public class IntegrationSettings
     public int RetryDelaySeconds { get; set; } = 2;
 }
 
-    public class SoapIntegrationService : ISoapIntegrationService
+public class SoapIntegrationService : ISoapIntegrationService
+{
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<SoapIntegrationService> _logger;
+    private readonly IntegrationSettings _settings;
+    private readonly IXmlProductParser _xmlParser;
+
+    // DI-container gives automatically Iconfiguration-object to here (Constructor injection)
+    public SoapIntegrationService(IConfiguration configuration,
+                                  ILogger<SoapIntegrationService> logger,
+                                  IOptions<IntegrationSettings> options,
+                                  IXmlProductParser xmlParser)
     {
-        private readonly IConfiguration _configuration;
-        private readonly ILogger<SoapIntegrationService> _logger;
-        private readonly IntegrationSettings _settings;
-
-        // DI-container gives automatically Iconfiguration-object to here (Constructor injection)
-        public SoapIntegrationService(IConfiguration configuration,
-                                      ILogger<SoapIntegrationService> logger,
-                                      IOptions<IntegrationSettings> options)
-        {
-            _configuration = configuration;
-            _logger = logger;
+        _configuration = configuration;
+        _logger = logger;
         _settings = options.Value;
+        _xmlParser = xmlParser;
+    }
+
+    public async Task RunAsync()
+    {
+        string? connectionString = _configuration.GetConnectionString("DefaultConnection");
+
+        if (string.IsNullOrEmpty(connectionString))
+        {
+            _logger.LogWarning("Error: Connection string did not find appsettings.json");
+            return;
         }
+        _logger.LogInformation("Loading XML-file from path {XmlPath}", _settings.XmlFilePath);
+        string xmlContent = await File.ReadAllTextAsync(_settings.XmlFilePath);
+        List<Product> products = _xmlParser.ParseProducts(xmlContent, _settings.XmlNamespace);
 
-        public async Task RunAsync()
-        {
-            string connectionString = _configuration.GetConnectionString("DefaultConnection");
+        // Polly's retry rule
+        var retryPolicy = Policy.Handle<SqlException>().WaitAndRetryAsync(3, attempt =>
+    TimeSpan.FromSeconds(_settings.RetryDelaySeconds), (exception, timeSpan, attempt, context) =>
+    {
+        _logger.LogWarning("Database error: '{ErrorMessage}'. Trying again ({Attempt}/3)...",
+        exception.Message, attempt, _settings.RetryCount);
+    });
 
-            if (string.IsNullOrEmpty(connectionString))
-            {
-                _logger.LogWarning("Error: Connection string did not find appsettings.json");
-                return;
-            }
-
-            // Polly's retry rule
-            var retryPolicy = Policy.Handle<SqlException>().WaitAndRetryAsync(3, attempt =>
-        TimeSpan.FromSeconds(2), (exception, timeSpan, attempt, context) =>
-        {
-            _logger.LogWarning("Database error: '{ErrorMessage}'. Trying again ({Attempt}/3)...",
-            exception.Message, attempt);
-        });
-
-            // Opening connection to SQL server SMSS
-            using var connection = new SqlConnection(connectionString);
-            await connection.OpenAsync();
-            Log.Information("Connection to SQL server was successful using appsettings.json!");
+        // Opening connection to SQL server SMSS
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        _logger.LogInformation("Connection to SQL server was successful using appsettings.json!");
 
 
-            string createTableSql = @"
+        string createTableSql = @"
                 IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'Products')
                 BEGIN
                     CREATE TABLE Products (
@@ -123,91 +131,61 @@ public class IntegrationSettings
                     );
                 END";
 
-            using (var createCommand = new SqlCommand(createTableSql, connection))
+        using (var createCommand = new SqlCommand(createTableSql, connection))
+        {
+            await retryPolicy.ExecuteAsync(async () => await createCommand.ExecuteNonQueryAsync());
+        }
+
+
+        string insertSql = "MERGE INTO Products AS target USING (VALUES (@id, @name, @price)) AS " +
+        "source (Id, Name, Price) ON target.Id = source.Id WHEN MATCHED THEN UPDATE SET " +
+        "target.Name = source.Name, target.Price = source.Price WHEN NOT MATCHED THEN " +
+        "INSERT (Id, Name, Price) VALUES (source.Id, source.Name, source.Price);";
+
+        _logger.LogInformation("Parsing products from SOAP-response:\n");
+
+        using var transaction = connection.BeginTransaction();
+        try
+        {
+            foreach (var product in products)
             {
-                await retryPolicy.ExecuteAsync(async () => await createCommand.ExecuteNonQueryAsync());
-            }
 
-
-        _logger.LogInformation("Loading XML-file from path: {XmlPath}", _settings.XmlFilePath);
-        XDocument doc = XDocument.Load(_settings.XmlFilePath);
-        XNamespace ns = _settings.XmlNamespace;
-
-            // Searches for all <Product>-elements by namespace reference
-            var products = doc.Descendants(ns + "Product");
-
-
-            string insertSql = "MERGE INTO Products AS target USING (VALUES (@id, @name, @price)) AS " +
-            "source (Id, Name, Price) ON target.Id = source.Id WHEN MATCHED THEN UPDATE SET " +
-            "target.Name = source.Name, target.Price = source.Price WHEN NOT MATCHED THEN " +
-            "INSERT (Id, Name, Price) VALUES (source.Id, source.Name, source.Price);";
-
-            _logger.LogInformation("Parsing products from SOAP-response:\n");
-
-            using var transaction = connection.BeginTransaction();
-            try
-            {
-                foreach (var p in products)
+                using (var insertCommand = new SqlCommand(insertSql, connection))
                 {
-                    // Checking if Id is existing and valid
-                    var idElement = p.Element(ns + "Id");
-                    var priceElement = p.Element(ns + "Price");
-                    var nameElement = p.Element(ns + "Name");
+                    // Ties the commmand to transaction.
+                    insertCommand.Transaction = transaction;
+                    insertCommand.Parameters.AddWithValue("@id", product.Id);
+                    insertCommand.Parameters.AddWithValue("@name", product.Name ?? (object)DBNull.Value);
+                    insertCommand.Parameters.AddWithValue("@price", product.Price);
 
-                    // If Id is missing or is not number, throwing exception to trigger
-                    // rollback of transcation.
-                    if (idElement == null || !int.TryParse(idElement.Value, out int id))
+                    await retryPolicy.ExecuteAsync(async () =>
                     {
-                        throw new Exception($"Error: Product is missing required id " +
-                            $"or id is faulty!");
-                    }
-
-                    if (priceElement == null || !int.TryParse(priceElement.Value, out int price))
-                    {
-                        throw new Exception($"Error: Product {id} has faulty or missing price!");
-                    }
-                    if (nameElement == null || string.IsNullOrWhiteSpace(nameElement.Value))
-                    {
-                        throw new Exception($"Error: Product {id} has faulty or missing name!");
-                    }
-
-                    string? name = nameElement?.Value;
-
-                    using (var insertCommand = new SqlCommand(insertSql, connection))
-                    {
-                        // Ties the commmand to transaction.
-                        insertCommand.Transaction = transaction;
-                        insertCommand.Parameters.AddWithValue("@id", id);
-                        insertCommand.Parameters.AddWithValue("@name", name ?? (object)DBNull.Value);
-                        insertCommand.Parameters.AddWithValue("@price", price);
-
-                        await retryPolicy.ExecuteAsync(async () =>
-                        {
-                            await insertCommand.ExecuteNonQueryAsync();
-                        });
-                    }
-                    _logger.LogInformation("Processing: Id={ProductId}, Name={ProductName}, Price={ProductPrice} €",
-                                    id,
-                                    name,
-                                    price);
+                        await insertCommand.ExecuteNonQueryAsync();
+                    });
                 }
-                transaction.Commit();
-                _logger.LogInformation("\n All products are saved succesfully in transaction!");
+                _logger.LogInformation("Processing: Id={ProductId}, Name={ProductName}, Price={ProductPrice} €",
+                                product.Id,
+                                product.Name,
+                                product.Price);
             }
-            catch (Exception ex)
-            {
-                // If something went wrong, rollback all changes at once!
-                transaction.Rollback();
-                _logger.LogInformation($"\nError during saving process, all changes are rolled back: {ex.Message}");
-            }
+            transaction.Commit();
+            _logger.LogInformation("\n All products are saved succesfully in transaction!");
+        }
+        catch (Exception ex)
+        {
+            // If something went wrong, rollback all changes at once!
+            transaction.Rollback();
+            _logger.LogInformation($"\nError during saving process, all changes are rolled back: {ex.Message}");
         }
     }
-   
+}
+
 public record Product(int Id, string Name, int Price);
 
 public interface IXmlProductParser
 {
     List<Product> ParseProducts(string xmlContent, string xmlNamespace);
+}
 
     public class XmlProductParser : IXmlProductParser
     {
@@ -230,14 +208,14 @@ public interface IXmlProductParser
             {
                 var idElement = p.Element(ns + "Id");
                 var priceElement = p.Element(ns + "Price");
-                var nameElement = p.Element(ns + "name");
+                var nameElement = p.Element(ns + "Name");
 
                 if (idElement == null || !int.TryParse(idElement.Value, out var id))
                 {
                     throw new FormatException("Product is missing required id or id is faulty!");
                 }
 
-                if (priceElement == null || !int.TryParse (priceElement.Value, out var price))
+                if (priceElement == null || !int.TryParse(priceElement.Value, out var price))
                 {
                     throw new FormatException($"Product {id} has faulty, negative or missing price!");
                 }
@@ -255,4 +233,3 @@ public interface IXmlProductParser
             return validProducts;
         }
     }
-}
