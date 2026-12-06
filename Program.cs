@@ -202,4 +202,57 @@ public class IntegrationSettings
             }
         }
     }
-        
+   
+public record Product(int Id, string Name, int Price);
+
+public interface IXmlProductParser
+{
+    List<Product> ParseProducts(string xmlContent, string xmlNamespace);
+
+    public class XmlProductParser : IXmlProductParser
+    {
+        private readonly ILogger<XmlProductParser> _logger;
+
+        public XmlProductParser(ILogger<XmlProductParser> logger)
+        {
+            _logger = logger;
+        }
+
+        public List<Product> ParseProducts(string xmlContent, string xmlNamespace)
+        {
+            XDocument doc = XDocument.Parse(xmlContent);
+            XNamespace ns = xmlNamespace;
+            var productElements = doc.Descendants(ns + "Product");
+
+            var validProducts = new List<Product>();
+
+            foreach (var p in productElements)
+            {
+                var idElement = p.Element(ns + "Id");
+                var priceElement = p.Element(ns + "Price");
+                var nameElement = p.Element(ns + "name");
+
+                if (idElement == null || !int.TryParse(idElement.Value, out var id))
+                {
+                    throw new FormatException("Product is missing required id or id is faulty!");
+                }
+
+                if (priceElement == null || !int.TryParse (priceElement.Value, out var price))
+                {
+                    throw new FormatException($"Product {id} has faulty, negative or missing price!");
+                }
+
+                if (nameElement == null || string.IsNullOrWhiteSpace(nameElement.Value))
+                {
+                    throw new FormatException($"Product {id} has faulty or missing name!");
+                }
+
+                validProducts.Add(new Product(id, nameElement.Value.Trim(), price));
+            }
+
+            _logger.LogInformation("Succesfully parsed and validated {count} products" +
+                "from XML", validProducts.Count);
+            return validProducts;
+        }
+    }
+}
