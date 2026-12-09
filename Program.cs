@@ -163,7 +163,8 @@ public class SoapIntegrationService : ISoapIntegrationService
                         await insertCommand.ExecuteNonQueryAsync();
                     });
                 }
-                _logger.LogInformation("Processing: Id={ProductId}, Name={ProductName}, Price={ProductPrice} €",
+                _logger.LogInformation("Processing: Id={ProductId}, Name={ProductName}, " +
+                    "Price={ProductPrice} €",
                                 product.Id,
                                 product.Name,
                                 product.Price);
@@ -175,7 +176,8 @@ public class SoapIntegrationService : ISoapIntegrationService
         {
             // If something went wrong, rollback all changes at once!
             transaction.Rollback();
-            _logger.LogInformation($"\nError during saving process, all changes are rolled back: {ex.Message}");
+            _logger.LogInformation($"\nError during saving process, " +
+                $"all changes are rolled back: {ex.Message}");
         }
     }
 }
