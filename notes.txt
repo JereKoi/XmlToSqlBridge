@@ -601,3 +601,5 @@ Why do we need to write them into code, did we not need to do typing to appsetti
 	  [Theory] + [InlineData(...)] - Same test is perfromed many different ways using 
 	  error inserts to check for example if empty name gives error, missing price or faulty ID.
 
+Why I cannot make unit test to read appsettings.json file?
+	- Isolation: Unit test needs to work completely independently in memory. 
