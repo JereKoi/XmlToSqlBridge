@@ -602,4 +602,16 @@ Why do we need to write them into code, did we not need to do typing to appsetti
 	  error inserts to check for example if empty name gives error, missing price or faulty ID.
 
 Why I cannot make unit test to read appsettings.json file?
-	- Isolation: Unit test needs to work completely independently in memory. 
+	- Isolation: Unit test needs to work completely independently in memory. If it reads from
+	  appsettings.json-file, it becomes integration test and is no longer unit test.
+	  Test clarity and predictability: If test's input is split into seperate JSON-file,
+	  test reader does not see straight from the test what namespace test uses and if 
+	  someone changes appsettings.json-file later, test breaks even though nobody
+	  touches the code itself.
+	  Different project: XmlToSqlBridge.Tests is it's own project, which does not have
+	  by default main project's appsettings.json-file.
+	  In production code (SoapIntegrationService), putting settings to appsettings.json-file
+	  and IntegrationSettings-file was great idea. In unit test (XmlProductParserTests)
+	  testdata has to be hard coded straight into test (private const string TestNamespace
+	  = "[http://tempuri.org/](http://tempuri.org/)";) so that tests are 100% self explanatory
+	  and fast.
