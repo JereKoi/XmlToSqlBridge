@@ -615,3 +615,27 @@ Why I cannot make unit test to read appsettings.json file?
 	  testdata has to be hard coded straight into test (private const string TestNamespace
 	  = "[http://tempuri.org/](http://tempuri.org/)";) so that tests are 100% self explanatory
 	  and fast.
+
+How to test different ways with Xunit?
+	- Before I run new test on Test Explorer in Visual studio, I need to stop for 10 seconds and
+	  think what I would expect: Hypthesis: I think that <Id>abc</Id> throws FormatException error.
+	  Result vs expectation: If test goes through, I have to make sure that I didnt test wrong
+	  thing. If it errors to different exception for example NullreferenceException, I have
+	  found right architectural spot, which need to be imporved on XmlProductParser class.
+
+Use [Theory] + [InlineData] as pair:
+	- Instead, that I would copy five almost identical [Fact] methods, I can try parametrised
+	  test:
+	  Connect for example bad Id and Price value into same test.
+	  I learn at the same time, how xUnit enters different entries into same logic and how
+	  error alert looks like and what went wrong.
+	  Good practice is to do faulty string, empty field and decimal instead of dot.
+
+Break production code in purpose (light mutation testing)
+	- This is one of the strongest ways to understand, what my test actually are covering:
+	  Need to go to XmlProductPArser-class and do one small, temporary change, for example
+	  removing .Trim() from name and changing namespace comparison.
+	  Run tests.
+	  If test remains green, tests are not covering that rule, I need to improve test.
+	  Cancel modification. git diff helps to see what I did.
+
